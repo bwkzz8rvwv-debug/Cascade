@@ -1,0 +1,36 @@
+# Builds the app and its installers on a GitHub-hosted Mac and attaches them to the run.
+# Not exercised yet: it is here so that pushing this folder to a repository is enough to
+# get a build without a local Mac. macOS runners are free for public repositories and
+# metered for private ones.
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcrun swiftc --version
+      - name: Unit tests
+        run: swift test
+      - name: Build app and installers
+        run: bash build.sh
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: dist/*
+          if-no-files-found: error
+      - name: Upload compiler logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-logs
+          path: build/compile-*.log
+          if-no-files-found: ignore

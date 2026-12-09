@@ -1,0 +1,5 @@
+Open Cascade from Applications. When macOS asks for Accessibility access, open System Settings → Privacy & Security → Accessibility and turn on Cascade.
+
+If Cascade is missing, click the + button and choose Cascade from Applications. If access was enabled for an older build and the prompt keeps appearing, remove the old entry and add the installed copy again.
+
+Return to Cascade and choose Arrange My Windows or Start Paused if prompted.

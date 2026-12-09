@@ -1,0 +1,3 @@
+Cascade uses Accessibility access to position, resize, and focus your windows. You will grant this permission to the installed app after setup.
+
+If an earlier copy of Cascade is running, quit it from its menu bar before continuing.
