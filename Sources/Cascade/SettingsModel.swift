@@ -48,6 +48,9 @@ final class SettingsModel: ObservableObject {
     /// Called when shortcut recording starts and stops (global shortcuts are released meanwhile).
     var onRecordingChanged: ((Bool) -> Void)?
 
+    @Published var recordingStrip: StripAction?
+    var canStrip: ((StripAction,ScreenID)->Bool)?
+    var stripTarget: ScreenID?
     private var keyMonitor: Any?
 
     init(settings: AppSettings) {
@@ -166,12 +169,48 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    func beginStripRecording(_ action: StripAction) {
+        cancelRecording()
+        recordingStrip = action
+        onRecordingChanged?(true)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
+            self?.handleRecordedKey(keyCode:UInt32(event.keyCode),flags:event.modifierFlags)
+            return nil
+        }
+    }
+
+    func clearStrip(_ action: StripAction) {
+        cancelRecording()
+        settings.clearedStripBindings.insert(action.rawValue)
+    }
+
+    func stripPreset(_ name: String) {
+        var updated = settings
+        updated.stripBindings = [:]
+        updated.clearedStripBindings = []
+        for action in StripAction.allCases {
+            guard var combo = action.defaultBinding else { continue }
+            if name == "Vim", let key = [UInt32(123):UInt32(4),124:37,125:38,126:40][combo.keyCode] {
+                combo.keyCode = key
+            }
+            if ["Option","Command–Option"].contains(name), combo.modifiers.contains(.option) {
+                var mods = combo.modifiers
+                mods.remove(.control)
+                if name == "Command–Option" { mods.insert(.command) }
+                combo = KeyCombo(keyCode:combo.keyCode,modifiers:mods)
+            }
+            updated.stripBindings[action.rawValue] = combo
+        }
+        settings = updated
+    }
+
     func cancelRecording() {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
-        if recordingAction != nil {
+        if recordingAction != nil || recordingStrip != nil {
+            recordingStrip = nil
             recordingAction = nil
             if let callback = onRecordingChanged {
                 callback(false)
@@ -202,7 +241,9 @@ final class SettingsModel: ObservableObject {
     }
 
     private func handleRecordedKey(keyCode: UInt32, flags: NSEvent.ModifierFlags) {
-        guard let action = recordingAction else {
+        let action = recordingAction
+        let strip = recordingStrip
+        guard action != nil || strip != nil else {
             return
         }
         let modifiers = KeyboardShortcutManager.modifiers(from: flags)
@@ -211,7 +252,8 @@ final class SettingsModel: ObservableObject {
             return
         }
         if keyCode == KeyCodes.delete && modifiers.isEmpty {
-            clearShortcut(action)
+            if let action { clearShortcut(action) }
+            if let strip { clearStrip(strip) }
             return
         }
         let combo = KeyCombo(keyCode: keyCode, modifiers: modifiers)
@@ -221,18 +263,34 @@ final class SettingsModel: ObservableObject {
             return
         }
         var updated = settings
-        // A combination can only belong to one action.
-        for other in ShortcutAction.allCases where other != action && updated.combo(for: other) == combo {
-            updated.setCombo(nil, for: other)
-        }
-        updated.setCombo(combo, for: action)
+        let legacy = ShortcutAction.allCases.filter { $0 != action && updated.combo(for:$0) == combo }
+        let conflicts = StripAction.allCases.filter { $0 != strip && updated.stripBinding($0) == combo }
+        let number = updated.numberShortcutsEnabled && KeyCodes.digits.contains(keyCode) && modifiers == ShortcutAction.numberShortcutModifiers
         cancelRecording()
+        if number || !legacy.isEmpty || !conflicts.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Shortcut already assigned"
+            alert.informativeText = ([number ? "Number navigation" : ""] + legacy.map(\.title) + conflicts.map(\.rawValue)).filter { !$0.isEmpty }.joined(separator:", ")
+            alert.addButton(withTitle:"Keep Existing")
+            // Number keys represent one setting for the complete row.
+            if number { alert.runModal(); return }
+            alert.addButton(withTitle:"Replace Binding")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        for key in legacy { updated.setCombo(nil,for:key) }
+        for key in conflicts { updated.clearedStripBindings.insert(key.rawValue) }
+        if let action { updated.setCombo(combo,for:action) }
+        if let strip {
+            updated.clearedStripBindings.remove(strip.rawValue)
+            updated.stripBindings[strip.rawValue] = combo
+        }
         settings = updated
     }
 }
 
 /// Things the settings window and the menu can ask the application to do.
 enum SettingsCommand {
+    case strip(StripAction, ScreenID, Double?)
     case togglePause
     case pauseForMinutes(Int)
     case reorganize

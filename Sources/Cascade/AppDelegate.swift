@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let discovery: WindowDiscoveryService
     private let driver: AccessibilityWindowDriver
     private let controller: OrganizerController
+    private let miniMap = StripOverview()
+    private lazy var stripInput = StripInput(controller)
     private let shortcuts: KeyboardShortcutManager
     private let borders = WindowBorders()
     private let diagnostics: DiagnosticsService
@@ -87,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CascadeLog.info("Quitting")
         model.cancelRecording()
         shortcuts.suspend()
+        stripInput.setEnabled(false)
         controller.stop(restoreWindows: model.settings.restoreLayoutOnQuit)
         borders.update(windows: [], discovery: discovery)
         discovery.stop()
@@ -104,6 +107,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Wiring
 
     private func connect() {
+        model.canStrip = { [weak self] action,id in self?.controller.canPerform(action,on:id) ?? false }
+        controller.sessionIdentity = { w in
+            guard !w.title.isEmpty, !w.bundleID.isEmpty, let launch = NSRunningApplication(processIdentifier:w.pid)?.launchDate else { return nil }
+            return "\(w.bundleID)|\(w.pid)|\(launch.timeIntervalSince1970)|\(w.id)|\(w.title)"
+        }
+        controller.saveStripSession = { UserDefaults.standard.set($0,forKey:"strip.session.v1") }
+        controller.loadStripSession = { UserDefaults.standard.data(forKey:"strip.session.v1") }
+        controller.onStripOverview = { [weak self] display,columns,viewport,_,index in
+            self?.miniMap.show(display:display,columns:columns,viewport:viewport,focus:index)
+        }
         controller.allowsMotion = { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         controller.onFramesChanged = { [weak self] in self?.updateBorders() }
         discovery.onEvent = { [weak self] event in
@@ -148,6 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcuts.onAction = { [weak self] action in
             self?.handleShortcut(action)
         }
+        shortcuts.onStrip = { [weak self] action in
+            guard let self, let display = self.controller.stripTarget else { return }
+            self.controller.stripAction(action,display:display)
+        }
         shortcuts.onNumber = { [weak self] number in
             self?.controller.activateStackPosition(number)
         }
@@ -189,6 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.displays != displays {
             model.displays = displays
         }
+        stripInput.setEnabled(status.isActive && permission.isTrusted && displays.contains { model.settings.mode($0.key) == .strip && model.settings.isDisplayEnabled($0.key) })
+        if !status.isActive || !model.settings.strip.miniMap { miniMap.hide() }
+        model.stripTarget = controller.stripTarget
+        shortcuts.setStripContext(controller.stripTarget != nil)
+        model.shortcutProblems = shortcuts.problems
         menuController.refreshIcon()
     }
 
@@ -216,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleCommand(_ command: SettingsCommand) {
         switch command {
+        case .strip(let action,let display,let width): controller.stripAction(action,display:display,width:width)
         case .togglePause:
             controller.togglePause()
         case .pauseForMinutes(let minutes):
@@ -261,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.diagnosticsReport = diagnostics.report(organizerState: controller.stateReport(),
                                                      shortcutProblems: shortcuts.problems,
                                                      includeMoveTest: moveTest)
+        model.diagnosticsReport += "\nStrip scroll event tap: " + (stripInput.available ? "active" : "inactive")
         if moveTest && !wasPaused {
             controller.setPaused(false)
         }

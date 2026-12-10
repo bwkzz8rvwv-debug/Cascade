@@ -206,6 +206,187 @@ public final class OrganizerController {
 
     // MARK: - Lifecycle
 
+    private var strips = [ScreenID:ScrollingStrip]()
+    public var sessionIdentity: ((WindowDescriptor)->String?)?
+    public var loadStripSession: (() -> Data?)?
+    public var saveStripSession: ((Data?) -> Void)?
+    public var onStripOverview: ((ScreenID,[ScreenRect],ScreenRect,WinID?,Int?) -> Void)?
+    private var savedStrips = [String:SavedStrip]()
+    private var sleepingStrips = [ScreenID:[ScrollingStrip]]()
+    private func saveStrips() {
+        guard settings.strip.resumeSession else { return }
+        var output = savedStrips
+        for display in lastDisplays {
+            guard let layout = strips[display.id] else { continue }
+            var identities = [WinID:String]()
+            for id in Set(layout.ids).union(layout.floated) {
+                if let w = state.window(id), let identity = sessionIdentity?(w.descriptor) { identities[id] = identity }
+            }
+            output[display.key] = SavedStrip(layout:layout,identities:identities)
+        }
+        if let data = try? JSONEncoder().encode(output) { saveStripSession?(data) }
+    }
+    private func overview(_ display:DisplayDescriptor,_ strip:ScrollingStrip) {
+        guard settings.strip.miniMap else { return }
+        let viewport = ScreenRect(x:display.visibleFrame.x+strip.offset,y:display.visibleFrame.y,width:display.visibleFrame.width,height:display.visibleFrame.height)
+        onStripOverview?(display.id,strip.logical(display.visibleFrame,settings.strip),viewport,strip.focused,strip.index)
+    }
+    public func canPerform(_ action:StripAction,on id:ScreenID) -> Bool {
+        guard stripDisplay(id) != nil, let strip = strips[id] else { return false }
+        if action == .raiseFloats { return !strip.floated.isEmpty }
+        if action == .float { return strip.focused != nil }
+        if action == .resume { return strip.grid != nil }
+        guard let i = strip.index else { return false }
+        let column = strip.columns[i]
+        switch action {
+        case .left,.swapLeft,.stack,.first: return i > 0
+        case .right,.swapRight,.last: return i+1 < strip.columns.count
+        case .up,.swapUp: return column.members.first != column.active
+        case .down,.swapDown: return column.members.last != column.active
+        case .tabs,.extract,.equal: return column.members.count > 1
+        case .transfer: return lastDisplays.filter { settings.isDisplayEnabled($0.key) }.count > 1
+        case .two,.three,.four,.five,.six,.leftTriple,.rightTriple: return strip.ids.count >= 2
+        default: return true
+        }
+    }
+    private var lastLanding: WinID?
+    private var publishedStripTarget: ScreenID?
+    private var gestureDisplay: ScreenID?
+    public var stripTarget: ScreenID? {
+        guard let id = currentDisplay(), stripDisplay(id) != nil else { return nil }
+        return id
+    }
+    private func stripDisplay(_ id: ScreenID) -> DisplayDescriptor? {
+        guard isRunning, !isPaused, driver.isTrusted, settings.organizationEnabled else { return nil }
+        return lastDisplays.first { $0.id == id && settings.isDisplayEnabled($0.key) && settings.mode($0.key) == .strip }
+    }
+    public func beginStrip(at point: ScreenPoint) -> Bool {
+        guard let display = lastDisplays.first(where: { $0.frame.contains(point) }),
+              stripDisplay(display.id) != nil, let strip = strips[display.id], strip.columns.count > 1, strip.grid == nil else { return false }
+        guard !driver.isMouseButtonDown() else { return false }
+        cancelStripSettle()
+        gestureDisplay = display.id
+        return true
+    }
+    private var settling: ScheduledTask?
+    private var settleGeneration = 0
+    private func cancelStripSettle() {
+        settleGeneration += 1
+        settling?.cancel()
+        settling = nil
+    }
+    private func settleStrip(_ id:ScreenID, from:Double, to:Double, target:WinID, started:Double, generation:Int) {
+        guard generation == settleGeneration, let display = stripDisplay(id),
+              var strip = strips[id], strip.focused == target, state.window(target)?.isInLayout == true else { return }
+        let progress = min(1,max(0,(driver.now()-started)/0.12))
+        strip.offset = from + (to-from)*(1-pow(1-progress,3))
+        strips[id] = strip
+        let frames = strip.frames(display.visibleFrame,settings.strip,avoiding:lastDisplays.filter { $0.id != id }.map(\.frame))
+        for window in state.layoutMembers(on:id) {
+            if let frame = frames[window.id] { _ = applyFrame(frame,to:window,edge:.left,now:driver.now()) }
+        }
+        onFramesChanged?()
+        overview(display,strip)
+        if progress < 1 {
+            settling = driver.schedule(after:1.0/60) { [weak self] in
+                self?.settleStrip(id,from:from,to:to,target:target,started:started,generation:generation)
+            }
+        } else { settling = nil; scheduleSave() }
+    }
+    private var motionTask: ScheduledTask?
+    public func moveStrip(_ delta: Double) -> Bool {
+        guard let id = gestureDisplay, let display = stripDisplay(id), var strip = strips[id] else { return false }
+        strip.offset += delta * settings.strip.sensitivity * (settings.strip.reverse ? -1 : 1)
+        strip.clamp(display.visibleFrame,settings.strip)
+        strips[id] = strip
+        if motionTask == nil {
+            motionTask = driver.schedule(after: 0) { [weak self] in
+                guard let self else { return }
+                self.motionTask = nil
+                guard self.gestureDisplay == id, self.stripDisplay(id) != nil, let current = self.strips[id] else { return }
+                let frames = current.frames(display.visibleFrame,self.settings.strip,avoiding:self.lastDisplays.filter { $0.id != id }.map(\.frame))
+                let ordered = self.state.layoutMembers(on:id).sorted { a,b in
+                    let av = (frames[a.id]?.intersection(display.visibleFrame)?.width ?? 0) > self.settings.strip.sliver
+                    let bv = (frames[b.id]?.intersection(display.visibleFrame)?.width ?? 0) > self.settings.strip.sliver
+                    return av != bv ? av : a.id < b.id
+                }
+                for window in ordered {
+                    guard let target = frames[window.id] else { continue }
+                    _ = self.applyFrame(target,to:window,edge:.left,now:self.driver.now())
+                }
+                self.overview(display,current)
+                self.onFramesChanged?()
+            }
+        }
+        return true
+    }
+    public func endStrip(velocity: Double, commit: Bool) {
+        cancelStripSettle()
+        guard let id = gestureDisplay else { return }
+        gestureDisplay = nil
+        motionTask?.cancel(); motionTask = nil
+        guard commit, let display = stripDisplay(id), var strip = strips[id],
+              let target = strip.landing(display.visibleFrame,settings.strip,velocity:velocity * settings.strip.sensitivity * (settings.strip.reverse ? -1 : 1)) else { return }
+        let initialOffset = strip.offset
+        lastLanding = target
+        strip.select(target)
+        strip.reveal(display.visibleFrame,settings.strip,center:true)
+        let finalOffset = strip.offset
+        let animate = settings.transition == .subtle && allowsMotion() && abs(finalOffset-initialOffset) > 1
+        if animate { strip.offset = initialOffset }
+        strips[id] = strip
+        activate(target)
+        if animate {
+            settleStrip(id,from:initialOffset,to:finalOffset,target:target,started:driver.now(),generation:settleGeneration)
+        }
+    }
+    public func stripAction(_ action: StripAction, display id: ScreenID, width: Double? = nil) {
+        guard let display = stripDisplay(id), var strip = strips[id] else { return }
+        endStrip(velocity:0,commit:false)
+        if action == .raiseFloats {
+            for window in strip.floated.sorted() { _ = driver.raise(window) }
+            return
+        }
+        if action == .transfer {
+            let enabled = lastDisplays.filter { settings.isDisplayEnabled($0.key) }
+            guard enabled.count > 1, let from = enabled.firstIndex(where:{ $0.id == id }),
+                  let focus = strip.focused, let window = state.window(focus) else { return }
+            let dest = enabled[(from+1)%enabled.count]
+            var desired = window.userFrame
+            desired.x = dest.visibleFrame.x + max(0,(dest.visibleFrame.width-desired.width)/2)
+            desired.y = dest.visibleFrame.y + max(0,(dest.visibleFrame.height-desired.height)/2)
+            let target = Self.fitted(desired,into:dest.visibleFrame,canResize:window.descriptor.canResize)
+            _ = applyFrame(target,to:window,edge:.left,now:driver.now())
+            guard window.knownFrame.intersects(dest.visibleFrame) else { return }
+            window.displayID = dest.id
+            window.userFrame = target
+            strip.floated.remove(focus)
+            strips[id] = strip
+            activate(focus)
+            return
+        }
+        let prior = strip.focused
+        if [.cycle,.full,.match].contains(action) || width != nil {
+            for i in strip.columns.indices where action == .match || i == strip.index { strip.columns[i].acceptedWidth = nil }
+        }
+        if let width, let i = strip.index { strip.columns[i].width = min(1,max(0.1,width)) }
+        else { strip.act(action,prefs:settings.strip) }
+        if [.two,.three,.four,.five,.six,.leftTriple,.rightTriple].contains(action), let focus = strip.focused, let i = strip.ids.firstIndex(of:focus) {
+            let count = [StripAction.two:2,.three:3,.four:4,.five:5,.six:6,.leftTriple:3,.rightTriple:3][action] ?? 0
+            let selected = (Array(strip.ids[i...])+Array(strip.ids[..<i])).prefix(count)
+            for id in selected.reversed() { _ = driver.raise(id) }
+        }
+        if action == .float, let prior, strip.floated.contains(prior), let window = state.window(prior) {
+            _ = release(window,now:driver.now())
+        }
+        strip.reveal(display.visibleFrame,settings.strip,center:action == .center)
+        strips[id] = strip
+        overview(display,strip)
+        scheduleSave()
+        if let target = strip.focused, prior != target { activate(target) }
+        else { requestArrange(after:0) }
+    }
+
     public func start() {
         if isRunning {
             return
@@ -220,10 +401,18 @@ public final class OrganizerController {
     /// back to the geometry its user chose.
     public func stop(restoreWindows: Bool) {
         cancelTasks()
+        saveStrips()
         if restoreWindows && isRunning {
             restoreAllWindows()
             store?.save(Array<PersistedWindowState>())
         } else {
+            for display in lastDisplays where settings.mode(display.key) == .strip {
+                for window in state.allWindows where window.displayID == display.id && window.wasTouched {
+                    if (window.knownFrame.intersection(display.visibleFrame)?.width ?? 0) < min(80,window.knownFrame.width) {
+                        _ = release(window,now:driver.now())
+                    }
+                }
+            }
             store?.save(state.persistedStates())
         }
         isRunning = false
@@ -245,9 +434,11 @@ public final class OrganizerController {
             if slideTask != nil { return }
             requestArrange(after: 0.05)
         case .displaysChanged:
+            endStrip(velocity:0,commit:false)
             cancelSlide()
             requestArrange(after: 0.3)
         case .spaceChanged:
+            endStrip(velocity:0,commit:false)
             cancelSlide()
             requestArrange(after: 0.35)
         }
@@ -256,6 +447,8 @@ public final class OrganizerController {
     // MARK: - Commands
 
     public func setPaused(_ paused: Bool) {
+        resumeTask?.cancel()
+        resumeTask = nil
         if isPaused == paused {
             return
         }
@@ -264,6 +457,7 @@ public final class OrganizerController {
         resumeTask = nil
         CascadeLog.info(paused ? "Organization paused" : "Organization resumed")
         if paused {
+                endStrip(velocity:0,commit:false)
             cancelSlide()
             clearRoles()
         } else {
@@ -462,6 +656,9 @@ public final class OrganizerController {
         for display in lastDisplays {
             let organizer = settings.organizerSettings(forDisplay: display.key)
             lines.append("Display \(display.id) \"\(display.name)\" key=\(display.key) visible=\(display.visibleFrame) enabled=\(settings.isDisplayEnabled(display.key)) edge=\(organizer.edge.rawValue)")
+            if settings.mode(display.key) == .strip, let strip = strips[display.id] {
+                lines.append("  Scrolling Strip columns=\(strip.columns.map(\.members)) offset=\(strip.offset) focus=\(String(describing:strip.focused)) gesture=\(gestureDisplay == display.id)")
+            }
             if let result = lastResults[display.id] {
                 lines.append("  workspace=\(result.workspace) band=\(result.band) step=\(Int(result.step.rounded()))")
             }
@@ -479,6 +676,7 @@ public final class OrganizerController {
             lines.append("Window \(window.id) pid=\(window.descriptor.pid) [\(window.descriptor.bundleID)] \"\(window.descriptor.title)\" subrole=\(window.descriptor.subrole) display=\(window.displayID)")
             lines.append("  now=\(window.knownFrame) user=\(window.userFrame) original=\(window.originalFrame) \(flags.joined(separator: " "))")
         }
+        lines.append("Last strip landing: " + (lastLanding.map(String.init) ?? "none"))
         return lines.joined(separator: "\n")
     }
 
@@ -512,11 +710,13 @@ public final class OrganizerController {
         saveTask = driver.schedule(after: 1.0) { [weak self] in
             guard let controller = self else { return }
             controller.saveTask = nil
+            controller.saveStrips()
             controller.store?.save(controller.state.persistedStates())
         }
     }
 
     private func cancelTasks() {
+        endStrip(velocity:0,commit:false)
         cancelSlide()
         pendingArrange?.cancel()
         pendingArrange = nil
@@ -573,6 +773,7 @@ public final class OrganizerController {
             notifyIfChanged(force: true)
         }
         if !trusted {
+            endStrip(velocity:0,commit:false)
             return
         }
         // Never move windows while a mouse button is held: the user may be dragging or
@@ -596,6 +797,7 @@ public final class OrganizerController {
 
         let snapshot = driver.snapshot()
         lastDisplays = snapshot.displays
+        let previousFrames = Dictionary(uniqueKeysWithValues:state.allWindows.map { ($0.id,$0.knownFrame) })
         let report = state.sync(snapshot: snapshot, settings: settings, now: now, changedDuringPress: pressed)
         forget(report.removed)
         for id in report.added {
@@ -678,6 +880,83 @@ public final class OrganizerController {
             guard var primaryID = ordered.first else {
                 continue
             }
+            if settings.mode(display.key) == .strip {
+                var strip = strips[display.id] ?? ScrollingStrip()
+                if strips[display.id] == nil && settings.strip.resumeSession {
+                    if savedStrips.isEmpty, let data = loadStripSession?() { savedStrips = (try? JSONDecoder().decode([String:SavedStrip].self,from:data)) ?? [:] }
+                    if let saved = savedStrips[display.key] {
+                        let valid = Set(memberIDs.filter { id in
+                            guard let window = state.window(id), let identity = sessionIdentity?(window.descriptor) else { return false }
+                            return saved.identities[id] == identity
+                        })
+                        if !valid.isEmpty { strip = saved.layout; strip.reconcile(strip.ids.filter(valid.contains)); strip.floated.formIntersection(valid) }
+                    }
+                }
+                let missing = Set(strip.ids).subtracting(memberIDs)
+                if missing.contains(where:{ state.window($0)?.absence != nil }) {
+                    var history = sleepingStrips[display.id] ?? []
+                    history.removeAll { Set($0.ids) == Set(strip.ids) }
+                    history.append(strip)
+                    sleepingStrips[display.id] = Array(history.suffix(16))
+                }
+                if let history = sleepingStrips[display.id], let previous = history.last(where:{ Set($0.ids) == memberIDs && Set(strip.ids) != memberIDs }) {
+                    strip = previous
+                }
+                let oldFocus = strip.focused
+                strip.reconcile(ordered)
+                if pressed {
+                    for id in report.externallyChanged {
+                        guard let window = state.window(id), window.displayID == display.id else { continue }
+                        if strip.floated.contains(id) { window.userFrame = window.knownFrame; continue }
+                        guard let i = strip.columns.firstIndex(where:{ $0.members.contains(id) }), let prior = previousFrames[id] else { continue }
+                        if !window.knownFrame.hasSameSize(as:prior) {
+                            let count = strip.columns[i].members.count
+                            if count > 1 && !strip.columns[i].tabs && abs(prior.height-window.knownFrame.height) > 1 {
+                                strip.columns[i].heightWeights[id] = max(0.15,Double(count)*window.knownFrame.height/display.visibleFrame.height)
+                            }
+                            strip.columns[i].acceptedWidth = nil
+                            strip.columns[i].width = min(1,max(0.1,(window.knownFrame.width+settings.strip.innerGap)/(display.visibleFrame.width-2*settings.strip.outerGap+settings.strip.innerGap)))
+                        } else if pressDistance > OrganizerController.dragThreshold && settings.dragReorderEnabled {
+                            let x = pressEnd.x+strip.offset
+                            let rects = strip.logical(display.visibleFrame,settings.strip)
+                            if let dest = rects.indices.min(by:{ abs(rects[$0].midX-x) < abs(rects[$1].midX-x) }), dest != i {
+                                let column = strip.columns.remove(at:i)
+                                strip.columns.insert(column,at:dest)
+                            }
+                        }
+                    }
+                }
+                let focus = snapshot.focusedWindow.flatMap { memberIDs.contains($0) ? $0 : nil }
+                    ?? oldFocus.flatMap { memberIDs.contains($0) ? $0 : nil } ?? primaryID
+                strip.select(focus)
+                if gestureDisplay != display.id && oldFocus != focus { strip.reveal(display.visibleFrame,settings.strip) }
+                strip.clamp(display.visibleFrame,settings.strip)
+                strips[display.id] = strip
+                newPrimaries[display.id] = focus
+                newOrder[display.id] = strip.ids
+                newSequences[display.id] = strip.columns.map(\.active)
+                if strip.grid == nil {
+                    for i in strip.columns.indices {
+                        guard let w = state.window(strip.columns[i].active), let req = w.lastRequested,
+                              let actual = w.lastResult, let previous = w.lastStripWidth,
+                              abs(req.width-previous)<1, abs(actual.width-req.width)>1 else { continue }
+                        strip.columns[i].acceptedWidth = actual.width
+                    }
+                }
+                strips[display.id] = strip
+                let frames = strip.frames(display.visibleFrame,settings.strip,avoiding:snapshot.displays.filter { $0.id != display.id }.map(\.frame))
+                if strip.grid != nil && oldFocus != focus { _ = driver.raise(focus) }
+                for (index,id) in strip.ids.enumerated() {
+                    newRoles[id] = id == focus ? .primary : .stacked
+                    newPositions[id] = index+1
+                    if let frame = frames[id] {
+                        state.window(id)?.lastStripWidth = frame.width
+                        planned.append(Planned(id:id,target:frame,priority:id == focus ? 0 : index+1,edge:.left))
+                    }
+                }
+                continue
+            }
+            for member in members { member.lastStripWidth = nil }
             if let forced = forcedPrimary[display.id], memberIDs.contains(forced) {
                 primaryID = forced
             }
@@ -771,7 +1050,7 @@ public final class OrganizerController {
         var slides = [Slide]()
         for operation in planned {
             if let window = state.window(operation.id) {
-                if settings.transition == .subtle, switched[window.displayID] != nil,
+                if !snapshot.displays.contains(where: { $0.id == window.displayID && settings.mode($0.key) == .strip }), settings.transition == .subtle, switched[window.displayID] != nil,
                    allowsMotion(), !window.hasProblem, !window.knownFrame.hasSameOrigin(as: operation.target) {
                     slides.append(Slide(window: window, start: window.knownFrame, end: operation.target, edge: operation.edge))
                     continue
@@ -969,11 +1248,14 @@ public final class OrganizerController {
                 window.knownFrame = actual
             }
             if let error = outcome.error {
+                window.lastFailure = error
                 CascadeLog.warning("Could not restore window \(window.id): \(error)")
+                return false
             }
             sent = true
         }
         window.lastRequested = nil
+        window.lastStripWidth = nil
         window.lastResult = nil
         window.awaitingMove = false
         window.lastApplyTime = now
@@ -1103,9 +1385,12 @@ public final class OrganizerController {
     // MARK: - Helpers
 
     private func settingsDidChange(from old: AppSettings) {
+        endStrip(velocity:0,commit:false)
+        cancelSlide()
         if !isRunning {
             return
         }
+        if old.strip.resumeSession && !settings.strip.resumeSession { savedStrips.removeAll(); saveStripSession?(nil) }
         if old.organizationEnabled && !settings.organizationEnabled {
             // Turning organization off hands every window back to its user.
             restoreOriginalLayout(andPause: false)
@@ -1120,6 +1405,14 @@ public final class OrganizerController {
             return
         }
         let gone = Set(ids)
+        for display in Array(strips.keys) {
+            if var layout = strips[display] {
+                layout.floated.subtract(gone)
+                layout.reconcile(layout.ids.filter { !gone.contains($0) })
+                strips[display] = layout
+            }
+            sleepingStrips[display]?.removeAll { !Set($0.ids).isDisjoint(with:gone) }
+        }
         recency.removeAll { gone.contains($0) }
         manualOrder.removeAll { gone.contains($0) }
         for (display, primary) in primaryByDisplay where gone.contains(primary) {
@@ -1169,6 +1462,9 @@ public final class OrganizerController {
         guard let primary = primaryByDisplay[display] else {
             return ordered.first
         }
+        if stripDisplay(display) != nil, let i = ordered.firstIndex(of:primary) {
+            return ordered[(i + (forward ? 1 : ordered.count-1)) % ordered.count]
+        }
         if settings.ordering == .manual {
             let members = Set(ordered)
             let cycle = manualOrder.filter { members.contains($0) }
@@ -1197,7 +1493,10 @@ public final class OrganizerController {
     private func notifyIfChanged(force: Bool) {
         let summaries = windowSummaries()
         let current = status
-        if force || summaries != lastSummaries || current != lastStatus {
+        let target = stripTarget
+        let contextChanged = target != publishedStripTarget
+        publishedStripTarget = target
+        if force || contextChanged || summaries != lastSummaries || current != lastStatus {
             lastSummaries = summaries
             lastStatus = current
             if let callback = onChange {

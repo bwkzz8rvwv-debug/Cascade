@@ -19,6 +19,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             OrganizerSettingsView(model: model)
                 .tabItem { Label("Organizer", systemImage: "rectangle.stack") }
+            StripSettingsView(model:model)
+                .tabItem { Label("Scrolling Strip",systemImage:"rectangle.split.3x1") }
             FocusSettingsView(model: model)
                 .tabItem { Label("Focus Mode", systemImage: "viewfinder") }
             WindowBehaviorSettingsView(model: model)
@@ -283,5 +285,55 @@ struct FocusSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct StripSettingsView: View {
+    @ObservedObject var model: SettingsModel
+    var body: some View {
+        Form {
+            Section("Layout Mode") {
+                Picker("Global layout",selection:$model.settings.layoutMode) {
+                    ForEach(LayoutMode.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }
+                Text("In Scrolling Strip, open three windows, hold Option and scroll sideways, then release and type.")
+                Picker("Reveal focused column",selection:$model.settings.strip.centering) {
+                    ForEach(StripCentering.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }
+                SliderRow("Inner gap",value:$model.settings.strip.innerGap,in:0...64,step:1)
+                SliderRow("Outer gap",value:$model.settings.strip.outerGap,in:0...64,step:1)
+                SliderRow("Visible edge",value:$model.settings.strip.sliver,in:1...32,step:1)
+                SliderRow("Scroll sensitivity",value:$model.settings.strip.sensitivity,in:0.25...3,step:0.25)
+                Toggle("Reverse strip scrolling",isOn:$model.settings.strip.reverse)
+            }
+            Section("Preview") {
+                GeometryReader { geo in
+                    let gap = model.settings.strip.innerGap / 4
+                    HStack(spacing:gap) {
+                        ForEach([0.25,0.5,1.0/3],id:\.self) { width in
+                            RoundedRectangle(cornerRadius:4).fill(Color.accentColor.opacity(width+0.2))
+                                .frame(width:max(1,geo.size.width*width-gap))
+                        }
+                    }.padding(model.settings.strip.outerGap/4)
+                }.frame(height:48).clipped().accessibilityLabel("Preview of strip column widths and gaps")
+                Toggle("Show navigation mini-map",isOn:$model.settings.strip.miniMap)
+                Toggle("Resume strip session",isOn:$model.settings.strip.resumeSession)
+                Picker("Bare horizontal swipe (experimental)",selection:$model.settings.strip.bareFingers) {
+                    Text("Off").tag(0)
+                    Text("3 fingers").tag(3)
+                    Text("4 fingers").tag(4)
+                }
+                Note("Option-scroll works with horizontal trackpad gestures and mouse wheels. Bare swipes require macOS to deliver touch events. Mission Control, switching full-screen apps, and Three Finger Drag can take priority. If no touch events arrive, use Option-scroll or keyboard navigation. Control–Option shortcuts may overlap with VoiceOver. Change bindings in Shortcuts.")
+            }
+            Section("Width cycle") {
+                ForEach([0.25,1.0/3,0.5,2.0/3,0.75,1],id:\.self) { width in
+                    Toggle(String(format:"%.0f%%",width*100),isOn:Binding(get:{ model.settings.strip.presets.contains(width) },set:{ on in
+                        var values = model.settings.strip.presets.filter { $0 != width }
+                        if on { values.append(width) }
+                        if !values.isEmpty { model.settings.strip.presets = values.sorted() }
+                    }))
+                }
+            }
+        }.formStyle(.grouped)
     }
 }
