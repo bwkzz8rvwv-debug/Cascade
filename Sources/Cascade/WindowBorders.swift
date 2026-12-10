@@ -27,10 +27,10 @@ final class WindowBorders {
         return 10
     }()
 
-    func update(windows: [ManagedWindow], discovery: WindowDiscoveryService) {
+    func update(windows: [ManagedWindow], focusedWindow: WinID?, discovery: WindowDiscoveryService) {
         var visible = Set<WinID>()
         let primaryHeight = DisplayManager.primaryHeight()
-        for window in windows where window.isInLayout && window.role != .unassigned {
+        for window in windows where window.id != focusedWindow && window.isInLayout && window.role != .unassigned {
             guard let target = discovery.lookup(window.id), target.window.hasServerID else { continue }
             visible.insert(window.id)
             let panel: NSPanel

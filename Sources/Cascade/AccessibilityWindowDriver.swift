@@ -29,6 +29,15 @@ final class AccessibilityWindowDriver: WindowSystemDriver {
         return permission.isTrusted
     }
 
+    private(set) var focusedWindowID: WinID?
+
+    @discardableResult
+    func refreshFocusedWindow(for pid: pid_t?) -> TrackedWindow? {
+        let window = pid.flatMap { discovery.applications[$0] }.flatMap { discovery.focusedWindow(of: $0) }
+        focusedWindowID = window?.id
+        return window
+    }
+
     func snapshot() -> DesktopSnapshot {
         let displays = displayManager.displays()
         let serverWindows = WindowServer.onScreenWindows()
@@ -43,16 +52,8 @@ final class AccessibilityWindowDriver: WindowSystemDriver {
             }
         }
 
-        var focusedID: WinID?
         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        if let pid = frontmostPID, let app = discovery.applications[pid] {
-            if let window = discovery.focusedWindow(of: app) {
-                focusedID = window.id
-                // The focused window is the one most likely to have just entered or left
-                // full-screen mode.
-                window.needsStateRefresh = true
-            }
-        }
+        refreshFocusedWindow(for: frontmostPID)?.needsStateRefresh = true
 
         var descriptors = Array<WindowDescriptor>()
         var tracked = Set<WinID>()
@@ -116,7 +117,7 @@ final class AccessibilityWindowDriver: WindowSystemDriver {
         return DesktopSnapshot(displays: displays,
                                windows: descriptors,
                                frontToBack: frontToBack,
-                               focusedWindow: focusedID,
+                               focusedWindow: focusedWindowID,
                                frontmostPID: frontmostPID)
     }
 

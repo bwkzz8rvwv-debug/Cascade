@@ -91,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcuts.suspend()
         stripInput.setEnabled(false)
         controller.stop(restoreWindows: model.settings.restoreLayoutOnQuit)
-        borders.update(windows: [], discovery: discovery)
+        borders.update(windows: [], focusedWindow: nil, discovery: discovery)
         discovery.stop()
         permission.stopMonitoring()
         displayManager.stopObserving()
@@ -120,7 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.allowsMotion = { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         controller.onFramesChanged = { [weak self] in self?.updateBorders() }
         discovery.onEvent = { [weak self] event in
-            self?.controller.handle(event)
+            guard let self else { return }
+            if case .focusChanged = event, self.model.settings.iconBorders, self.permission.isTrusted {
+                self.driver.refreshFocusedWindow(for: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+                self.updateBorders()
+            }
+            self.controller.handle(event)
         }
         discovery.onAccessDenied = { [weak self] in
             self?.permission.refresh()
@@ -189,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Copies the organizer's state into the model the interface observes.
     private func updateBorders() {
         let enabled = model.settings.iconBorders && controller.status.isActive && permission.isTrusted
-        borders.update(windows: enabled ? controller.state.allWindows : [], discovery: discovery)
+        borders.update(windows: enabled ? controller.state.allWindows : [], focusedWindow: driver.focusedWindowID, discovery: discovery)
     }
 
     private func publishState() {

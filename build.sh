@@ -21,7 +21,7 @@ set -euo pipefail
 
 APP_NAME="${APP_NAME:-Cascade}"                   # product name shown to the user
 BUNDLE_ID="${BUNDLE_ID:-com.example.Cascade}"     # change before distributing
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 MIN_MACOS="${MIN_MACOS:-13.0}"
 ARCHS="${ARCHS:-}"                                # "arm64", "x86_64" or "arm64 x86_64"; default: both if possible
