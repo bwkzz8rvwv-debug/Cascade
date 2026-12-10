@@ -121,6 +121,7 @@ public struct DisplayOverride: Codable, Equatable {
     /// Whether windows on this display are organized at all.
     public var isEnabled: Bool
     /// Whether this display uses its own organizer settings instead of the general ones.
+    public var layoutMode: LayoutMode?
     public var usesCustomOrganizer: Bool
     public var organizer: OrganizerSettings
 
@@ -131,11 +132,12 @@ public struct DisplayOverride: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case isEnabled, usesCustomOrganizer, organizer
+        case isEnabled, usesCustomOrganizer, organizer, layoutMode
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        layoutMode = try? c.decode(LayoutMode.self, forKey: .layoutMode)
         isEnabled = c.value(.isEnabled, default: true)
         usesCustomOrganizer = c.value(.usesCustomOrganizer, default: false)
         organizer = c.value(.organizer, default: OrganizerSettings())
@@ -144,6 +146,14 @@ public struct DisplayOverride: Codable, Equatable {
 
 /// Every user preference of the application.
 public struct AppSettings: Codable, Equatable {
+    public var stripBindings = [String:KeyCombo]()
+    public var clearedStripBindings = Set<String>()
+    public func stripBinding(_ action: StripAction) -> KeyCombo? {
+        clearedStripBindings.contains(action.rawValue) ? nil : stripBindings[action.rawValue] ?? action.defaultBinding
+    }
+    public var layoutMode = LayoutMode.edge
+    public var strip = StripPreferences()
+    public func mode(_ key: String) -> LayoutMode { displayOverrides[key]?.layoutMode ?? layoutMode }
     // General
     public var organizationEnabled: Bool
     public var manageExistingWindows: Bool
@@ -213,6 +223,7 @@ public struct AppSettings: Codable, Equatable {
     public static let defaultExcludedBundleIDs: [String] = Array<String>()
 
     private enum CodingKeys: String, CodingKey {
+        case layoutMode, strip, stripBindings, clearedStripBindings
         case organizationEnabled, manageExistingWindows, showMenuBarIcon, restoreLayoutOnQuit
         case organizer, ordering, transition, iconBorders, dragReorderEnabled
         case focusModeEnabled, expandSelectedWindows, restoreSizeWhenLeavingWorkspace, workspaceMargin
@@ -228,6 +239,10 @@ public struct AppSettings: Codable, Equatable {
     public init(from decoder: Decoder) throws {
         let d = AppSettings()
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        stripBindings = c.value(.stripBindings,default:[:])
+        clearedStripBindings = c.value(.clearedStripBindings,default:[])
+        layoutMode = c.value(.layoutMode, default: .edge)
+        strip = c.value(.strip, default: StripPreferences())
         organizationEnabled = c.value(.organizationEnabled, default: d.organizationEnabled)
         manageExistingWindows = c.value(.manageExistingWindows, default: d.manageExistingWindows)
         showMenuBarIcon = c.value(.showMenuBarIcon, default: d.showMenuBarIcon)
@@ -260,6 +275,12 @@ public struct AppSettings: Codable, Equatable {
     public func sanitized() -> AppSettings {
         var copy = self
         copy.organizer = organizer.sanitized()
+        copy.strip.innerGap = clampValue(strip.innerGap,0,64)
+        copy.strip.outerGap = clampValue(strip.outerGap,0,64)
+        copy.strip.sliver = clampValue(strip.sliver,1,64)
+        copy.strip.sensitivity = clampValue(strip.sensitivity,0.25,3)
+        copy.strip.presets = Array(Set(strip.presets.filter { $0 >= 0.1 && $0 <= 1 })).sorted()
+        if copy.strip.presets.isEmpty { copy.strip.presets = [0.5] }
         copy.workspaceMargin = clampValue(workspaceMargin, 0, 300)
         copy.smallWindowWidth = clampValue(smallWindowWidth, 0, 4000)
         copy.smallWindowHeight = clampValue(smallWindowHeight, 0, 4000)

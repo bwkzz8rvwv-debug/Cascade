@@ -100,7 +100,25 @@ struct ShortcutSettingsView: View {
             }
             Section("Activate a window by its position") {
                 Toggle("⌃⌥1 … ⌃⌥9 activate the window at that position", isOn: $model.settings.numberShortcutsEnabled)
-                Note("Position 1 is the window next to the active window.")
+                Note("In Edge, 1 selects the first inactive window. In Strip, 1 selects the first column.")
+            }
+            Section("Scrolling Strip shortcuts") {
+                Menu("Apply Strip Preset") {
+                    ForEach(["Arrows","Vim","Option","Command–Option"],id:\.self) { name in
+                        Button(name) { model.stripPreset(name) }
+                    }
+                }
+                ForEach(StripAction.allCases,id:\.self) { action in
+                    HStack {
+                        Text(action.rawValue)
+                        Spacer()
+                        Button(model.recordingStrip == action ? "Type shortcut…" : model.settings.stripBinding(action)?.displayString ?? "None") { model.beginStripRecording(action) }
+                        Button("Clear") { model.clearStrip(action) }
+                    }
+                }
+                ForEach(model.shortcutProblems.keys.sorted(),id:\.self) { key in
+                    Text(key + ": " + (model.shortcutProblems[key] ?? ""))
+                }
             }
             Section("Presets") {
                 HStack {
@@ -204,6 +222,10 @@ struct DisplaySection: View {
 
     var body: some View {
         Section(title) {
+            Picker("Layout mode",selection:overrideBinding.layoutMode) {
+                Text("Use Global Layout").tag(nil as LayoutMode?)
+                ForEach(LayoutMode.allCases,id:\.self) { Text($0.rawValue).tag(Optional($0)) }
+            }
             Toggle("Organize windows on this display", isOn: overrideBinding.isEnabled)
             Toggle("Use different organizer settings here", isOn: overrideBinding.usesCustomOrganizer)
             if usesCustomOrganizer {

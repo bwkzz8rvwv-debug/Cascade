@@ -58,6 +58,14 @@ final class KeyboardShortcutManager {
     /// Shortcuts that could not be registered, keyed by action name, with the reason.
     private(set) var problems = Dictionary<String, String>()
 
+    var onStrip: ((StripAction)->Void)?
+    private var stripActions = [UInt32:StripAction]()
+    private var stripContext = false
+    func setStripContext(_ active: Bool) {
+        guard active != stripContext else { return }
+        stripContext = active
+        if let settings = lastSettings { apply(settings) }
+    }
     private var handler: EventHandlerRef?
     private var registered = Array<EventHotKeyRef>()
     private var actions = Dictionary<UInt32, ShortcutAction>()
@@ -77,9 +85,11 @@ final class KeyboardShortcutManager {
             return
         }
         unregisterAll()
+        stripActions.removeAll()
         installHandlerIfNeeded()
         var used = Set<KeyCombo>()
         for action in ShortcutAction.allCases {
+            if stripContext && [.toggleOrganizer,.toggleFocusMode].contains(action) { continue }
             guard let combo = settings.combo(for: action) else {
                 continue
             }
@@ -104,13 +114,26 @@ final class KeyboardShortcutManager {
             for (index, keyCode) in KeyCodes.digits.enumerated() {
                 let combo = KeyCombo(keyCode: keyCode, modifiers: ShortcutAction.numberShortcutModifiers)
                 if used.contains(combo) {
+                    problems["Column \(index+1)"] = "Shortcut already assigned"
                     continue
                 }
                 let identifier = nextIdentifier
                 nextIdentifier += 1
-                if register(combo, identifier: identifier) == nil {
+                used.insert(combo)
+                if let error = register(combo, identifier: identifier) { problems["Number \(index+1)"] = error } else {
                     numbers[identifier] = index + 1
                 }
+            }
+        }
+        if stripContext {
+            for action in StripAction.allCases {
+                guard let combo = settings.stripBinding(action) else { continue }
+                if used.contains(combo) { problems[action.rawValue] = "Shortcut already assigned"; continue }
+                let identifier = nextIdentifier
+                nextIdentifier += 1
+                used.insert(combo)
+                if let error = register(combo,identifier:identifier) { problems[action.rawValue] = error }
+                else { stripActions[identifier] = action }
             }
         }
     }
@@ -129,6 +152,7 @@ final class KeyboardShortcutManager {
     }
 
     fileprivate func hotKeyPressed(_ identifier: UInt32) {
+        if let action = stripActions[identifier] { onStrip?(action); return }
         if let action = actions[identifier] {
             if let callback = onAction {
                 callback(action)

@@ -92,6 +92,34 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         menu.addItem(NSMenuItem.separator())
 
+        for display in settingsModel.displays {
+            let mode = settingsModel.settings.mode(display.key)
+            let root = NSMenuItem(title:"\(display.name) — \(mode.rawValue)",action:nil,keyEquivalent:"")
+            let choices = NSMenu()
+            choices.autoenablesItems = false
+            for choice in [nil as LayoutMode?, .edge, .strip] {
+                let item = ActionMenuItem(title:choice?.rawValue ?? "Use Global Layout") {
+                    var override = settingsModel.displayOverride(for:display.key)
+                    override.layoutMode = choice
+                    settingsModel.setDisplayOverride(override,for:display.key)
+                }
+                item.state = settingsModel.settings.displayOverrides[display.key]?.layoutMode == choice ? .on : .off
+                choices.addItem(item)
+            }
+            if mode == .strip && settingsModel.settings.isDisplayEnabled(display.key) {
+                choices.addItem(.separator())
+                for (label,width) in zip(["¼","⅓","½","⅔","¾","Full"],[0.25,1.0/3,0.5,2.0/3,0.75,1]) {
+                    choices.addItem(ActionMenuItem(title:"Width: "+label) { settingsModel.send(.strip(.center,display.id,width)) })
+                }
+                for action in StripAction.allCases {
+                    let command = ActionMenuItem(title:action.rawValue) { settingsModel.send(.strip(action,display.id,nil)) }
+                    command.isEnabled = settingsModel.canStrip?(action,display.id) ?? false
+                    choices.addItem(command)
+                }
+            }
+            root.submenu = choices
+            menu.addItem(root)
+        }
         // Windows, grouped by display.
         let organized = settingsModel.windows.filter { $0.role != .unassigned }
         var displayOrder = Array<ScreenID>()
@@ -134,6 +162,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
 
         // Commands.
+        if settingsModel.stripTarget == nil {
         let focusItem = ActionMenuItem(title: "Focus Mode") {
             settingsModel.settings.focusModeEnabled.toggle()
         }
@@ -157,6 +186,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         positionItem.submenu = positionMenu
         menu.addItem(positionItem)
+        }
 
         menu.addItem(ActionMenuItem(title: "Reorganize Windows") {
             settingsModel.send(.reorganize)

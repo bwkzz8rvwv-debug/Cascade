@@ -66,7 +66,7 @@ If nothing happens after you grant access, quit Cascade and open it again.
 
 ## Using it
 
-- **Click an exposed edge** to switch windows. The selected window and its neighbours slide into place over about 120 ms. A thin border picks up a color from each app’s icon. Settings › Organizer lets you choose Instant or switch off the borders. macOS Reduce Motion also makes switches instant.
+- **Click an exposed edge** to switch windows. The selected window and its neighbours slide into place over about 120 ms. Unfocused managed windows have a thin border tinted from the app’s icon. The window with keyboard focus has no tinted border. Settings › Organizer lets you choose Instant or switch off the borders. macOS Reduce Motion also makes switches instant.
 - The menu-bar icon lists every window by name, and has Pause, Focus Mode, the organizer
   position (left, right, top, bottom), and Settings.
 - Keyboard shortcuts (all changeable in Settings › Shortcuts):

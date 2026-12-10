@@ -39,6 +39,7 @@ public final class ManagedWindow {
     /// The frame the window is believed to have right now.
     public internal(set) var knownFrame: ScreenRect
     /// The last frame the organizer asked for.
+    var lastStripWidth: Double?
     public internal(set) var lastRequested: ScreenRect?
     /// The frame the system reported in answer to that request.
     public internal(set) var lastResult: ScreenRect?
@@ -163,10 +164,11 @@ public final class WindowStateManager {
         for descriptor in snapshot.windows {
             seen.insert(descriptor.id)
             let window: ManagedWindow
-            if let existing = windows[descriptor.id] {
+            if let existing = windows[descriptor.id], existing.descriptor.pid == descriptor.pid, existing.descriptor.bundleID == descriptor.bundleID {
                 window = existing
                 update(existing, with: descriptor, displays: snapshot.displays, now: now, changedDuringPress: changedDuringPress, report: &report)
             } else {
+                if windows[descriptor.id] != nil { report.removed.append(descriptor.id) }
                 window = insert(descriptor, displays: snapshot.displays)
                 report.added.append(descriptor.id)
             }
@@ -274,7 +276,7 @@ public final class WindowStateManager {
     private func insert(_ descriptor: WindowDescriptor, displays: [DisplayDescriptor]) -> ManagedWindow {
         let displayID = WindowStateManager.display(for: descriptor.frame, in: displays) ?? 0
         let window = ManagedWindow(descriptor: descriptor, displayID: displayID, existedAtStart: !hasSynced)
-        if let record = persisted[descriptor.id], record.pid == descriptor.pid, record.bundleID == descriptor.bundleID {
+        if let record = persisted[descriptor.id], record.pid == descriptor.pid, record.bundleID == descriptor.bundleID, record.title == descriptor.title {
             // The window was organized in an earlier session: keep its real original geometry.
             window.originalFrame = record.originalFrame
             window.userFrame = record.userFrame
@@ -360,6 +362,12 @@ public final class WindowStateManager {
                 }
                 return
             }
+        }
+        if window.lastStripWidth != nil && !changedDuringPress && window.lastRequested != nil {
+            // Late AX geometry, including system clamping at display edges, is physical state.
+            window.knownFrame = descriptor.frame
+            window.lastResult = descriptor.frame
+            return
         }
         handleExternalChange(window, from: previous, to: descriptor.frame, displays: displays, now: now)
         report.externallyChanged.append(window.id)
